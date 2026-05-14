@@ -34,11 +34,11 @@ host key 存放在：
 /data/adb/android-sshd/hostkeys/
 ```
 
-OpenSSH provider 默认生成 Ed25519 host key。普通卸载会保留配置和 host key；测试清理脚本会删除整个 `/data/adb/android-sshd`。
+OpenSSH provider 默认生成 Ed25519 host key。普通卸载会保留配置、host key 和 home；测试清理脚本会删除 `/data/adb/android-sshd` 和 `/data/local/android-sshd`。
 
 ## Authorized keys
 
-OpenSSH 配置会设置 `StrictModes no`，因为 Android 的 `/data` 路径权限和传统 Linux home 目录不同，默认 strict mode 可能拒绝 `/data/adb/android-sshd/home/root/.ssh/authorized_keys`。模块仍会把配置、host key、home 和 `.ssh` 目录限制为 root 可写。
+OpenSSH 配置会设置 `StrictModes no`，因为 Android 的 `/data` 路径权限和传统 Linux home 目录不同，默认 strict mode 可能拒绝 `/data/local/android-sshd/home/root/.ssh/authorized_keys`。模块仍会把配置、host key、home 和 `.ssh` 目录限制为 root 可写。
 
 ## Wrapper 清理
 

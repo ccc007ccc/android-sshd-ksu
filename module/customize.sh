@@ -2,7 +2,8 @@
 MODDIR="${MODPATH:-${0%/*}}"
 ANDROID_SSHD="$MODDIR/android-sshd"
 ANDROID_SSHD_DATA="/data/adb/android-sshd"
-export ANDROID_SSHD ANDROID_SSHD_DATA
+ANDROID_SSHD_HOME_ROOT="/data/local/android-sshd"
+export ANDROID_SSHD ANDROID_SSHD_DATA ANDROID_SSHD_HOME_ROOT
 
 print_msg() {
     if command -v ui_print >/dev/null 2>&1; then
@@ -12,7 +13,8 @@ print_msg() {
     fi
 }
 
-mkdir -p "$ANDROID_SSHD_DATA" "$ANDROID_SSHD_DATA/config" "$ANDROID_SSHD_DATA/hostkeys" "$ANDROID_SSHD_DATA/home/root/.ssh" "$ANDROID_SSHD_DATA/run" "$ANDROID_SSHD_DATA/log" "$ANDROID_SSHD_DATA/tmp" 2>/dev/null || true
+mkdir -p "$ANDROID_SSHD_DATA" "$ANDROID_SSHD_DATA/config" "$ANDROID_SSHD_DATA/hostkeys" "$ANDROID_SSHD_HOME_ROOT/home/root/.ssh" "$ANDROID_SSHD_DATA/run" "$ANDROID_SSHD_DATA/log" "$ANDROID_SSHD_DATA/tmp" 2>/dev/null || true
+chmod 0700 "$ANDROID_SSHD_HOME_ROOT" "$ANDROID_SSHD_HOME_ROOT/home" "$ANDROID_SSHD_HOME_ROOT/home/root" "$ANDROID_SSHD_HOME_ROOT/home/root/.ssh" 2>/dev/null || true
 chmod 0755 "$MODDIR/service.sh" "$MODDIR/uninstall.sh" 2>/dev/null || true
 chmod 0755 "$ANDROID_SSHD/bin"/* 2>/dev/null || true
 

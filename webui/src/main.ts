@@ -10,6 +10,9 @@ type StatusData = {
   port?: number;
   listen?: string;
   account?: string;
+  home?: string;
+  workdir?: string;
+  shell?: string;
   autostart?: boolean;
   provider?: string;
   client?: string;
@@ -319,7 +322,7 @@ function renderDashboard(): string {
       </div>
       <div class="health-list">
         <div>${badge(provider === 'none' ? 'provider 缺失' : `provider ${provider}`, providerTone)}<small>打包时需要 Android arm64 SSH provider 资产。</small></div>
-        <div>${badge(status?.client && status.client !== 'missing' ? 'ssh client 可用' : 'ssh client 缺失', status?.client && status.client !== 'missing' ? 'green' : 'warning')}<small>用于 adb shell 中的 ssh 命令。</small></div>
+        <div>${badge(status?.client && status.client !== 'missing' ? 'ssh client 可用' : 'ssh client 缺失', status?.client && status.client !== 'missing' ? 'green' : 'warning')}<small>用于设备 shell 中的 ssh 命令。</small></div>
         <div>${badge(status?.passwordConfigured || status?.authorizedKeysConfigured ? '认证已配置' : '认证未配置', passwordTone)}<small>开启自启前必须先配置密码或 authorized_keys。</small></div>
       </div>
     </section>
@@ -340,7 +343,7 @@ function renderSecurity(): string {
         ${badge(status?.passwordConfigured ? '密码已设置' : '密码未设置', status?.passwordConfigured ? 'green' : 'warning')}
       </div>
       <div class="setting-row">
-        <div><strong>登录账号</strong><small>首版固定为模块账号；SSH shell 执行 Android /system/bin/sh。</small></div>
+        <div><strong>登录账号</strong><small>首版固定为模块账号；登录 shell 由模块配置选择。</small></div>
         <span class="mono">${escapeHtml(status?.account || 'root')}</span>
       </div>
       <div class="setting-row">
@@ -348,7 +351,7 @@ function renderSecurity(): string {
         <button data-sheet="password" ${state.busy ? 'disabled' : ''}>修改密码</button>
       </div>
       <div class="setting-row">
-        <div><strong>Authorized keys</strong><small>${escapeHtml(status?.dataRoot || '/data/adb/android-sshd')}/home/root/.ssh/authorized_keys</small></div>
+        <div><strong>Authorized keys</strong><small>${escapeHtml(status?.home || '/data/local/android-sshd/home/root')}/.ssh/authorized_keys</small></div>
         ${badge(status?.authorizedKeysConfigured ? '已配置' : '未配置', status?.authorizedKeysConfigured ? 'green' : '')}
       </div>
     </section>
@@ -373,6 +376,9 @@ function renderDiagnostics(): string {
         ['Provider', status?.provider || 'none'],
         ['Client', status?.client || 'missing'],
         ['PID', status?.pid || '—'],
+        ['Home', status?.home || '—'],
+        ['Workdir', status?.workdir || '—'],
+        ['Shell', status?.shell || '—'],
         ['Data root', status?.dataRoot || '—'],
         ['Log', status?.logPath || '—'],
         ['ssh wrapper', status?.commands?.ssh || '/data/adb/ksu/bin/ssh'],
@@ -438,7 +444,7 @@ function pageIntro(): string {
   return `
     <section class="page-intro">
       <div><p class="eyebrow">Android host SSH</p><h1>SSHD 管理面板</h1></div>
-      <p>管理 Android 主机 SSH 服务、端口、密码和 adb-like shell 环境。</p>
+      <p>管理 Android 主机 SSH 服务、端口、密码和 shell 环境。</p>
       <div class="top-actions">${renderTopActions()}</div>
     </section>
   `;

@@ -14,7 +14,7 @@
 /data/adb/android-sshd/config/config.env
 /data/adb/android-sshd/config/password.hash
 /data/adb/android-sshd/hostkeys/
-/data/adb/android-sshd/home/root/.ssh/authorized_keys
+/data/local/android-sshd/home/root/.ssh/authorized_keys
 /data/adb/android-sshd/run/sshd.pid
 /data/adb/android-sshd/log/sshd.log
 ```
@@ -65,6 +65,9 @@ sshd foreground
 ANDROID_SSHD_PORT=8022
 ANDROID_SSHD_LISTEN=0.0.0.0
 ANDROID_SSHD_ACCOUNT=root
+ANDROID_SSHD_HOME=/data/local/android-sshd/home/root
+ANDROID_SSHD_WORKDIR=/
+ANDROID_SSHD_SHELL=auto
 ANDROID_SSHD_AUTOSTART=0
 ANDROID_SSHD_PROVIDER=auto
 ```
@@ -77,15 +80,16 @@ ANDROID_SSHD_PROVIDER=auto
 
 ## Android shell 环境
 
-登录 shell 使用 `/system/bin/sh`，环境包含：
+登录 shell 默认优先使用设备上可执行的 `bash`（例如 `/data/adb/ksu/bin/bash` 或 `/system_ext/bin/bash`），不存在时回退到 `/system/bin/sh`；环境包含：
 
 ```sh
 ANDROID_ROOT=/system
 ANDROID_DATA=/data
 ANDROID_STORAGE=/storage
 EXTERNAL_STORAGE=/sdcard
-SHELL=/system/bin/sh
-HOME=/data/adb/android-sshd/home/root
+SHELL=/data/adb/ksu/bin/bash、/system_ext/bin/bash 或 /system/bin/sh
+HOME=/data/local/android-sshd/home/root
+PWD=/
 TMPDIR=/data/local/tmp
 PATH=/data/adb/ksu/bin:/data/adb/modules/android-sshd/android-sshd/bin:/system/bin:/system/xbin:/vendor/bin:/product/bin:/odm/bin:/system_ext/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/data/adb/magisk:$PATH
 ```

@@ -12,10 +12,10 @@ index 2aac879c1..4175fa93e 100644
  	msg.o dns.o entropy.o gss-genr.o umac.o umac128.o \
 diff --git a/android-sshd-auth.c b/android-sshd-auth.c
 new file mode 100644
-index 000000000..54acaabfd
+index 000000000..a7d790525
 --- /dev/null
 +++ b/android-sshd-auth.c
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,270 @@
 +/* Android KernelSU module account adapter. */
 +#include "includes.h"
 +
@@ -38,7 +38,8 @@ index 000000000..54acaabfd
 +#include "android-sshd-auth.h"
 +
 +#define ANDROID_SSHD_DEFAULT_ACCOUNT "root"
-+#define ANDROID_SSHD_DEFAULT_HOME "/data/adb/android-sshd/home/root"
++#define ANDROID_SSHD_DEFAULT_HOME "/data/local/android-sshd/home/root"
++#define ANDROID_SSHD_DEFAULT_WORKDIR "/"
 +#define ANDROID_SSHD_DEFAULT_SHELL "/system/bin/sh"
 +#define ANDROID_SSHD_DEFAULT_CONFIG "/data/adb/android-sshd/config/config.env"
 +#define ANDROID_SSHD_DEFAULT_PASSWORD_FILE "/data/adb/android-sshd/config/password.hash"
@@ -100,6 +101,15 @@ index 000000000..54acaabfd
 +	(void)android_sshd_copy_value(dst, dstlen, fallback);
 +}
 +
++static void
++android_sshd_shell(char *dst, size_t dstlen)
++{
++	android_sshd_setting("SHELL", ANDROID_SSHD_DEFAULT_SHELL, dst, dstlen);
++	if (dst[0] != '/')
++		(void)android_sshd_copy_value(dst, dstlen,
++		    ANDROID_SSHD_DEFAULT_SHELL);
++}
++
 +struct passwd *
 +android_sshd_getpwnam(const char *user)
 +{
@@ -116,13 +126,12 @@ index 000000000..54acaabfd
 +	if (user == NULL || strcmp(user, name) != 0)
 +		return NULL;
 +
-+	android_sshd_setting("ANDROID_SSHD_HOME", ANDROID_SSHD_DEFAULT_HOME,
++	android_sshd_setting("ANDROID_SSHD_WORKDIR", ANDROID_SSHD_DEFAULT_WORKDIR,
 +	    dir, sizeof(dir));
-+	android_sshd_setting("SHELL", ANDROID_SSHD_DEFAULT_SHELL,
-+	    shell, sizeof(shell));
-+	if (strcmp(shell, ANDROID_SSHD_DEFAULT_SHELL) != 0)
-+		(void)android_sshd_copy_value(shell, sizeof(shell),
-+		    ANDROID_SSHD_DEFAULT_SHELL);
++	if (dir[0] != '/')
++		(void)android_sshd_copy_value(dir, sizeof(dir),
++		    ANDROID_SSHD_DEFAULT_WORKDIR);
++	android_sshd_shell(shell, sizeof(shell));
 +
 +	memset(&pw, 0, sizeof(pw));
 +	pw.pw_name = name;
@@ -144,14 +153,14 @@ index 000000000..54acaabfd
 +int
 +android_sshd_is_virtual_pw(const struct passwd *pw)
 +{
-+	char name[128];
++	char name[128], shell[PATH_MAX];
 +
 +	if (pw == NULL || pw->pw_name == NULL || pw->pw_shell == NULL)
 +		return 0;
 +	android_sshd_setting("ANDROID_SSHD_ACCOUNT", ANDROID_SSHD_DEFAULT_ACCOUNT,
 +	    name, sizeof(name));
-+	return strcmp(pw->pw_name, name) == 0 &&
-+	    strcmp(pw->pw_shell, ANDROID_SSHD_DEFAULT_SHELL) == 0;
++	android_sshd_shell(shell, sizeof(shell));
++	return strcmp(pw->pw_name, name) == 0 && strcmp(pw->pw_shell, shell) == 0;
 +}
 +
 +static int
@@ -502,7 +511,7 @@ index 10cbd04ba..8d92a0282 100644
  	int r, found = 0;
  	char addr[NI_MAXHOST];
 diff --git a/session.c b/session.c
-index 93de35d7c..14709fc9a 100644
+index 93de35d7c..80efad844 100644
 --- a/session.c
 +++ b/session.c
 @@ -88,6 +88,9 @@
@@ -515,7 +524,21 @@ index 93de35d7c..14709fc9a 100644
  #include "sftp.h"
  #include "atomicio.h"
  
-@@ -1002,11 +1005,13 @@ do_setup_env(struct ssh *ssh, Session *s, const char *shell)
+@@ -977,7 +980,13 @@ do_setup_env(struct ssh *ssh, Session *s, const char *shell)
+ #ifdef _AIX
+ 	child_set_env(&env, &envsize, "LOGIN", pw->pw_name);
+ #endif
++#ifdef ANDROID_SSHD_KSU
++	child_set_env(&env, &envsize, "HOME",
++	    getenv("ANDROID_SSHD_HOME") != NULL && *getenv("ANDROID_SSHD_HOME") != '\0' ?
++	    getenv("ANDROID_SSHD_HOME") : pw->pw_dir);
++#else
+ 	child_set_env(&env, &envsize, "HOME", pw->pw_dir);
++#endif
+ #ifdef HAVE_LOGIN_CAP
+ 	if (setusercontext(lc, pw, pw->pw_uid, LOGIN_SETPATH) < 0)
+ 		child_set_env(&env, &envsize, "PATH", _PATH_STDPATH);
+@@ -1002,11 +1011,13 @@ do_setup_env(struct ssh *ssh, Session *s, const char *shell)
  # endif /* HAVE_CYGWIN */
  #endif /* HAVE_LOGIN_CAP */
  
@@ -529,7 +552,7 @@ index 93de35d7c..14709fc9a 100644
  
  	/* Normal systems set SHELL by default. */
  	child_set_env(&env, &envsize, "SHELL", shell);
-@@ -1319,6 +1324,11 @@ do_setusercontext(struct passwd *pw)
+@@ -1319,6 +1330,11 @@ do_setusercontext(struct passwd *pw)
  
  	platform_setusercontext(pw);
  
@@ -541,7 +564,7 @@ index 93de35d7c..14709fc9a 100644
  	if (platform_privileged_uidswap()) {
  #ifdef HAVE_LOGIN_CAP
  		if (setusercontext(lc, pw, pw->pw_uid,
-@@ -1391,6 +1401,9 @@ do_setusercontext(struct passwd *pw)
+@@ -1391,6 +1407,9 @@ do_setusercontext(struct passwd *pw)
  		fatal("server lacks privileges to chroot to ChrootDirectory");
  	}
  
@@ -551,7 +574,7 @@ index 93de35d7c..14709fc9a 100644
  	if (getuid() != pw->pw_uid || geteuid() != pw->pw_uid)
  		fatal("Failed to set uids to %u.", (u_int) pw->pw_uid);
  }
-@@ -1448,7 +1461,9 @@ child_close_fds(struct ssh *ssh)
+@@ -1448,7 +1467,9 @@ child_close_fds(struct ssh *ssh)
  	 * Close any extra file descriptors.  Note that there may still be
  	 * descriptors left by system functions.  They will be closed later.
  	 */

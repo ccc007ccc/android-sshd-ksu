@@ -20,7 +20,7 @@ WRAPPER_MARKER="ANDROID_SSHD_KSU_WRAPPER"
 
 ensure_dirs() {
     mkdir -p "$ANDROID_SSHD_CONFIG_DIR" "$ANDROID_SSHD_HOSTKEY_DIR" "$ANDROID_SSHD_HOME/.ssh" "$ANDROID_SSHD_RUN" "$ANDROID_SSHD_LOG_DIR" "$ANDROID_SSHD_TMP" "$ANDROID_SSHD_DATA/empty" 2>/dev/null || return 1
-    chmod 0700 "$ANDROID_SSHD_CONFIG_DIR" "$ANDROID_SSHD_HOSTKEY_DIR" "$ANDROID_SSHD_HOME" "$ANDROID_SSHD_HOME/.ssh" 2>/dev/null || true
+    chmod 0700 "$ANDROID_SSHD_CONFIG_DIR" "$ANDROID_SSHD_HOSTKEY_DIR" "$ANDROID_SSHD_HOME_ROOT" "$ANDROID_SSHD_HOME_ROOT/home" "$ANDROID_SSHD_HOME" "$ANDROID_SSHD_HOME/.ssh" 2>/dev/null || true
     chmod 0755 "$ANDROID_SSHD_DATA" "$ANDROID_SSHD_RUN" "$ANDROID_SSHD_LOG_DIR" "$ANDROID_SSHD_TMP" "$ANDROID_SSHD_DATA/empty" 2>/dev/null || true
 }
 
@@ -33,6 +33,9 @@ write_default_config() {
             printf '%s\n' 'ANDROID_SSHD_PORT=8022'
             printf '%s\n' 'ANDROID_SSHD_LISTEN=0.0.0.0'
             printf '%s\n' 'ANDROID_SSHD_ACCOUNT=root'
+            printf '%s\n' 'ANDROID_SSHD_HOME=/data/local/android-sshd/home/root'
+            printf '%s\n' 'ANDROID_SSHD_WORKDIR=/'
+            printf '%s\n' 'ANDROID_SSHD_SHELL=auto'
             printf '%s\n' 'ANDROID_SSHD_AUTOSTART=0'
             printf '%s\n' 'ANDROID_SSHD_PROVIDER=auto'
         } > "$ANDROID_SSHD_CONFIG" || return 1
@@ -46,14 +49,23 @@ load_config() {
     ANDROID_SSHD_PORT=8022
     ANDROID_SSHD_LISTEN=0.0.0.0
     ANDROID_SSHD_ACCOUNT=root
+    ANDROID_SSHD_HOME="${ANDROID_SSHD_HOME:-/data/local/android-sshd/home/root}"
+    ANDROID_SSHD_WORKDIR="${ANDROID_SSHD_WORKDIR:-/}"
+    ANDROID_SSHD_SHELL="${ANDROID_SSHD_SHELL:-auto}"
     ANDROID_SSHD_AUTOSTART=0
     ANDROID_SSHD_PROVIDER=auto
     . "$ANDROID_SSHD_CONFIG"
     ANDROID_SSHD_PORT="${ANDROID_SSHD_PORT:-8022}"
     ANDROID_SSHD_LISTEN="${ANDROID_SSHD_LISTEN:-0.0.0.0}"
-    ANDROID_SSHD_ACCOUNT="${ANDROID_SSHD_ACCOUNT:-android}"
+    ANDROID_SSHD_ACCOUNT="${ANDROID_SSHD_ACCOUNT:-root}"
+    ANDROID_SSHD_HOME="${ANDROID_SSHD_HOME:-/data/local/android-sshd/home/root}"
+    ANDROID_SSHD_WORKDIR="${ANDROID_SSHD_WORKDIR:-/}"
+    ANDROID_SSHD_SHELL="$(resolve_shell "${ANDROID_SSHD_SHELL:-auto}")"
     ANDROID_SSHD_AUTOSTART="${ANDROID_SSHD_AUTOSTART:-0}"
     ANDROID_SSHD_PROVIDER="${ANDROID_SSHD_PROVIDER:-auto}"
+    HOME="$ANDROID_SSHD_HOME"
+    SHELL="$ANDROID_SSHD_SHELL"
+    export ANDROID_SSHD_HOME ANDROID_SSHD_WORKDIR ANDROID_SSHD_SHELL HOME SHELL
 }
 
 save_config() {
@@ -62,6 +74,9 @@ save_config() {
         printf 'ANDROID_SSHD_PORT=%s\n' "$ANDROID_SSHD_PORT"
         printf 'ANDROID_SSHD_LISTEN=%s\n' "$ANDROID_SSHD_LISTEN"
         printf 'ANDROID_SSHD_ACCOUNT=%s\n' "$ANDROID_SSHD_ACCOUNT"
+        printf 'ANDROID_SSHD_HOME=%s\n' "$ANDROID_SSHD_HOME"
+        printf 'ANDROID_SSHD_WORKDIR=%s\n' "$ANDROID_SSHD_WORKDIR"
+        printf 'ANDROID_SSHD_SHELL=%s\n' "$ANDROID_SSHD_SHELL"
         printf 'ANDROID_SSHD_AUTOSTART=%s\n' "$ANDROID_SSHD_AUTOSTART"
         printf 'ANDROID_SSHD_PROVIDER=%s\n' "$ANDROID_SSHD_PROVIDER"
     } > "$tmp" || return 1
@@ -78,6 +93,31 @@ valid_port() {
 
 valid_toggle() {
     [ "${1:-}" = "0" ] || [ "${1:-}" = "1" ]
+}
+
+resolve_shell() {
+    wanted="${1:-auto}"
+    case "$wanted" in
+        ''|auto)
+            android_sshd_default_shell
+            ;;
+        /*)
+            [ -x "$wanted" ] && printf '%s\n' "$wanted" || android_sshd_default_shell
+            ;;
+        bash)
+            for shell_path in /data/adb/ksu/bin/bash /system/bin/bash /system/xbin/bash /vendor/bin/bash /vendor/xbin/bash /product/bin/bash /odm/bin/bash /system_ext/bin/bash; do
+                [ -x "$shell_path" ] && { printf '%s\n' "$shell_path"; return 0; }
+            done
+            android_sshd_default_shell
+            ;;
+        *)
+            resolved="$(command -v "$wanted" 2>/dev/null || true)"
+            case "$resolved" in
+                /*) [ -x "$resolved" ] && printf '%s\n' "$resolved" || android_sshd_default_shell ;;
+                *) android_sshd_default_shell ;;
+            esac
+            ;;
+    esac
 }
 
 valid_password() {
@@ -211,7 +251,7 @@ write_openssh_config() {
         printf 'StrictModes no\n'
         printf 'UseDNS no\n'
         printf 'PermitUserEnvironment yes\n'
-        printf 'SetEnv ANDROID_ROOT=/system ANDROID_DATA=/data ANDROID_STORAGE=/storage EXTERNAL_STORAGE=/sdcard SHELL=/system/bin/sh HOME=%s TMPDIR=/data/local/tmp PATH=%s\n' "$ANDROID_SSHD_HOME" "$PATH"
+        printf 'SetEnv ANDROID_ROOT=/system ANDROID_DATA=/data ANDROID_STORAGE=/storage EXTERNAL_STORAGE=/sdcard SHELL=%s HOME=%s TMPDIR=/data/local/tmp PATH=%s\n' "$ANDROID_SSHD_SHELL" "$ANDROID_SSHD_HOME" "$PATH"
         printf 'Subsystem sftp internal-sftp\n'
     } > "$OPENSSH_CONFIG" || return 1
     chmod 0600 "$OPENSSH_CONFIG" 2>/dev/null || true
@@ -222,7 +262,7 @@ start_custom() {
     "$ANDROID_SSHD/bin/android-sshd-daemon" \
         --listen "$ANDROID_SSHD_LISTEN:$ANDROID_SSHD_PORT" \
         --account "$ANDROID_SSHD_ACCOUNT" \
-        --shell /system/bin/sh \
+        --shell "$ANDROID_SSHD_SHELL" \
         --home "$ANDROID_SSHD_HOME" \
         --password-file "$ANDROID_SSHD_PASSWORD_FILE" \
         --authorized-keys "$ANDROID_SSHD_HOME/.ssh/authorized_keys" \
@@ -244,7 +284,7 @@ start_dropbear() {
 start_openssh() {
     ensure_openssh_keys || return 1
     write_openssh_config || return 1
-    export ANDROID_SSHD_ACCOUNT ANDROID_SSHD_HOME ANDROID_SSHD_CONFIG ANDROID_SSHD_PASSWORD_FILE
+    export ANDROID_SSHD_ACCOUNT ANDROID_SSHD_HOME ANDROID_SSHD_WORKDIR ANDROID_SSHD_SHELL ANDROID_SSHD_CONFIG ANDROID_SSHD_PASSWORD_FILE HOME SHELL
     "$ANDROID_SSHD/bin/sshd" -f "$OPENSSH_CONFIG" >> "$ANDROID_SSHD_LOG" 2>&1 || return 1
 }
 
@@ -328,6 +368,9 @@ status_text() {
     printf 'port=%s\n' "$ANDROID_SSHD_PORT"
     printf 'listen=%s\n' "$ANDROID_SSHD_LISTEN"
     printf 'account=%s\n' "$ANDROID_SSHD_ACCOUNT"
+    printf 'home=%s\n' "$ANDROID_SSHD_HOME"
+    printf 'workdir=%s\n' "$ANDROID_SSHD_WORKDIR"
+    printf 'shell=%s\n' "$ANDROID_SSHD_SHELL"
     printf 'autostart=%s\n' "$ANDROID_SSHD_AUTOSTART"
     printf 'provider=%s\n' "${provider:-none}"
     printf 'client=%s\n' "${client:-missing}"
@@ -399,7 +442,7 @@ sshd_cli() {
                 openssh)
                     ensure_openssh_keys || return 1
                     write_openssh_config || return 1
-                    export ANDROID_SSHD_ACCOUNT ANDROID_SSHD_HOME ANDROID_SSHD_CONFIG ANDROID_SSHD_PASSWORD_FILE
+                    export ANDROID_SSHD_ACCOUNT ANDROID_SSHD_HOME ANDROID_SSHD_WORKDIR ANDROID_SSHD_SHELL ANDROID_SSHD_CONFIG ANDROID_SSHD_PASSWORD_FILE HOME SHELL
                     exec "$ANDROID_SSHD/bin/sshd" -D -e -f "$OPENSSH_CONFIG"
                     ;;
                 *)
@@ -445,6 +488,9 @@ api_status() {
     printf ',"port":%s' "$ANDROID_SSHD_PORT"
     printf ',"listen":'; json_string "$ANDROID_SSHD_LISTEN"
     printf ',"account":'; json_string "$ANDROID_SSHD_ACCOUNT"
+    printf ',"home":'; json_string "$ANDROID_SSHD_HOME"
+    printf ',"workdir":'; json_string "$ANDROID_SSHD_WORKDIR"
+    printf ',"shell":'; json_string "$ANDROID_SSHD_SHELL"
     printf ',"autostart":'; json_bool "$ANDROID_SSHD_AUTOSTART"
     printf ',"provider":'; json_string "${provider:-none}"
     printf ',"client":'; json_string "${client:-missing}"
@@ -476,7 +522,7 @@ api_doctor() {
     provider="$(detect_provider 2>/dev/null || true)"
     client="$(client_binary 2>/dev/null || true)"
     ok=1
-    output="$(printf 'data=%s\nconfig=%s\nprovider=%s\nclient=%s\nport=%s\npath=%s' "$ANDROID_SSHD_DATA" "$ANDROID_SSHD_CONFIG" "${provider:-none}" "${client:-missing}" "$ANDROID_SSHD_PORT" "$PATH")"
+    output="$(printf 'data=%s\nhome=%s\nworkdir=%s\nshell=%s\nconfig=%s\nprovider=%s\nclient=%s\nport=%s\npath=%s' "$ANDROID_SSHD_DATA" "$ANDROID_SSHD_HOME" "$ANDROID_SSHD_WORKDIR" "$ANDROID_SSHD_SHELL" "$ANDROID_SSHD_CONFIG" "${provider:-none}" "${client:-missing}" "$ANDROID_SSHD_PORT" "$PATH")"
     [ "${provider:-none}" != none ] || ok=0
     [ -n "$client" ] || ok=0
     if ! valid_port "$ANDROID_SSHD_PORT"; then ok=0; fi

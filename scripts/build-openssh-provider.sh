@@ -99,7 +99,7 @@ cat > "$ASSET_DIR/PROVENANCE.md" <<EOF_PROVENANCE
 - Patch file: patches/openssh-android-ksu.patch
 - Target: ${HOST}${API}
 - NDK: $NDK
-- Configure flags: ${CONFIGURE_FLAGS[*]} ${OPENSSH_CONFIGURE_FLAGS:-}
+- Configure flags: ${CONFIGURE_FLAGS[*]}${OPENSSH_CONFIGURE_FLAGS:+ $OPENSSH_CONFIGURE_FLAGS}
 - Required binaries: ${REQUIRED[*]}
 - Generated at: $(date -u +%Y-%m-%dT%H:%M:%SZ)
 

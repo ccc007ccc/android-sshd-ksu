@@ -72,13 +72,18 @@ ADB="$ADB" "$ROOT/scripts/cleanup-device.sh"
 "$ADB" forward tcp:2222 tcp:8022
 
 if command -v sshpass >/dev/null 2>&1; then
-  sshpass -p "$TEST_PASSWORD" ssh \
+  login_output="$(sshpass -p "$TEST_PASSWORD" ssh \
     -p 2222 \
     -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile="$KNOWN_HOSTS" \
     -o ConnectTimeout=8 \
     root@127.0.0.1 \
-    'id; echo SHELL=$SHELL; echo ANDROID_ROOT=$ANDROID_ROOT; echo ANDROID_DATA=$ANDROID_DATA; echo PATH=$PATH; command -v ssh; command -v sshd; getprop ro.build.version.release; cmd package list packages | sed -n "1,3p"'
+    'pwd; id; echo HOME=$HOME; echo SHELL=$SHELL; echo ANDROID_ROOT=$ANDROID_ROOT; echo ANDROID_DATA=$ANDROID_DATA; echo PATH=$PATH; command -v ssh; command -v sshd; getprop ro.build.version.release; cmd package list packages | sed -n "1,3p"' 2>&1)"
+  printf '%s\n' "$login_output"
+  if printf '%s\n' "$login_output" | grep -E 'getcwd|symlink-hook|shell-init' >/dev/null; then
+    printf 'device-smoke: login shell emitted cwd errors\n' >&2
+    exit 1
+  fi
 else
   printf 'device-smoke: sshpass missing; skipped password login check after daemon start.\n'
 fi

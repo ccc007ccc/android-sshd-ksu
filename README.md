@@ -1,6 +1,6 @@
 # Android SSHD KernelSU 模块
 
-Android SSHD 是一个面向 KernelSU 的 Android 主机 SSH 服务模块。目标是在手机上提供可控的 `sshd`，SSH 登录后进入 Android `/system/bin/sh`，环境变量和 PATH 尽量接近 `adb shell`，并在 `/data/adb/ksu/bin` 暴露 `ssh`、`sshd`、`android-sshd` 命令。
+Android SSHD 是一个面向 KernelSU 的 Android 主机 SSH 服务模块。目标是在手机上提供可控的 `sshd`，SSH 登录后进入 Android shell 环境，PATH 包含常用 Android 命令目录，并在 `/data/adb/ksu/bin` 暴露 `ssh`、`sshd`、`android-sshd` 命令。
 
 ## 功能
 

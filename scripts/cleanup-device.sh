@@ -26,6 +26,7 @@ for f in /data/adb/ksu/bin/ssh /data/adb/ksu/bin/sshd /data/adb/ksu/bin/android-
   fi
 done
 rm -rf /data/adb/android-sshd
+rm -rf /data/local/android-sshd
 rm -rf /data/adb/modules/android-sshd
 rm -rf /data/adb/modules_update/android-sshd
 rm -f /data/local/tmp/android-sshd-cleanup.sh

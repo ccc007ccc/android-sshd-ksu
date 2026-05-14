@@ -1,0 +1,688 @@
+diff --git a/Makefile.in b/Makefile.in
+index 2aac879c1..4175fa93e 100644
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -96,6 +96,7 @@ LIBSSH_OBJS=${LIBOPENSSH_OBJS} \
+ 	log.o match.o moduli.o nchan.o packet.o \
+ 	readpass.o ttymodes.o xmalloc.o addr.o addrmatch.o \
+ 	atomicio.o dispatch.o mac.o misc.o utf8.o \
++	android-sshd-auth.o \
+ 	monitor_fdpass.o rijndael.o ssh-ecdsa.o ssh-ecdsa-sk.o \
+ 	ssh-ed25519-sk.o ssh-rsa.o dh.o \
+ 	msg.o dns.o entropy.o gss-genr.o umac.o umac128.o \
+diff --git a/android-sshd-auth.c b/android-sshd-auth.c
+new file mode 100644
+index 000000000..54acaabfd
+--- /dev/null
++++ b/android-sshd-auth.c
+@@ -0,0 +1,261 @@
++/* Android KernelSU module account adapter. */
++#include "includes.h"
++
++#ifdef ANDROID_SSHD_KSU
++
++#include <sys/types.h>
++
++#include <limits.h>
++#include <pwd.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "packet.h"
++#include "digest.h"
++#include "log.h"
++#include "hostfile.h"
++#include "auth.h"
++#include "android-sshd-auth.h"
++
++#define ANDROID_SSHD_DEFAULT_ACCOUNT "root"
++#define ANDROID_SSHD_DEFAULT_HOME "/data/adb/android-sshd/home/root"
++#define ANDROID_SSHD_DEFAULT_SHELL "/system/bin/sh"
++#define ANDROID_SSHD_DEFAULT_CONFIG "/data/adb/android-sshd/config/config.env"
++#define ANDROID_SSHD_DEFAULT_PASSWORD_FILE "/data/adb/android-sshd/config/password.hash"
++
++static int
++android_sshd_copy_value(char *dst, size_t dstlen, const char *value)
++{
++	if (value == NULL || *value == '\0' || dstlen == 0)
++		return 0;
++	if (strlcpy(dst, value, dstlen) >= dstlen)
++		return 0;
++	return 1;
++}
++
++static void
++android_sshd_trim_line(char *line)
++{
++	size_t len = strlen(line);
++
++	while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
++		line[--len] = '\0';
++}
++
++static int
++android_sshd_read_config_value(const char *key, char *dst, size_t dstlen)
++{
++	char line[1024];
++	const char *config;
++	FILE *f;
++	size_t keylen;
++
++	if ((config = getenv("ANDROID_SSHD_CONFIG")) == NULL || *config == '\0')
++		config = ANDROID_SSHD_DEFAULT_CONFIG;
++	if ((f = fopen(config, "r")) == NULL)
++		return 0;
++
++	keylen = strlen(key);
++	while (fgets(line, sizeof(line), f) != NULL) {
++		android_sshd_trim_line(line);
++		if (strncmp(line, key, keylen) != 0 || line[keylen] != '=')
++			continue;
++		fclose(f);
++		return android_sshd_copy_value(dst, dstlen, line + keylen + 1);
++	}
++	fclose(f);
++	return 0;
++}
++
++static void
++android_sshd_setting(const char *key, const char *fallback,
++    char *dst, size_t dstlen)
++{
++	const char *env;
++
++	if ((env = getenv(key)) != NULL && android_sshd_copy_value(dst, dstlen, env))
++		return;
++	if (android_sshd_read_config_value(key, dst, dstlen))
++		return;
++	(void)android_sshd_copy_value(dst, dstlen, fallback);
++}
++
++struct passwd *
++android_sshd_getpwnam(const char *user)
++{
++	static struct passwd pw;
++	static char name[128];
++	static char dir[PATH_MAX];
++	static char shell[PATH_MAX];
++#ifdef HAVE_STRUCT_PASSWD_PW_GECOS
++	static char gecos[128];
++#endif
++
++	android_sshd_setting("ANDROID_SSHD_ACCOUNT", ANDROID_SSHD_DEFAULT_ACCOUNT,
++	    name, sizeof(name));
++	if (user == NULL || strcmp(user, name) != 0)
++		return NULL;
++
++	android_sshd_setting("ANDROID_SSHD_HOME", ANDROID_SSHD_DEFAULT_HOME,
++	    dir, sizeof(dir));
++	android_sshd_setting("SHELL", ANDROID_SSHD_DEFAULT_SHELL,
++	    shell, sizeof(shell));
++	if (strcmp(shell, ANDROID_SSHD_DEFAULT_SHELL) != 0)
++		(void)android_sshd_copy_value(shell, sizeof(shell),
++		    ANDROID_SSHD_DEFAULT_SHELL);
++
++	memset(&pw, 0, sizeof(pw));
++	pw.pw_name = name;
++	pw.pw_passwd = "x";
++	pw.pw_uid = getuid();
++	pw.pw_gid = getgid();
++#ifdef HAVE_STRUCT_PASSWD_PW_GECOS
++	(void)snprintf(gecos, sizeof(gecos), "%s", name);
++	pw.pw_gecos = gecos;
++#endif
++#ifdef HAVE_STRUCT_PASSWD_PW_CLASS
++	pw.pw_class = "";
++#endif
++	pw.pw_dir = dir;
++	pw.pw_shell = shell;
++	return &pw;
++}
++
++int
++android_sshd_is_virtual_pw(const struct passwd *pw)
++{
++	char name[128];
++
++	if (pw == NULL || pw->pw_name == NULL || pw->pw_shell == NULL)
++		return 0;
++	android_sshd_setting("ANDROID_SSHD_ACCOUNT", ANDROID_SSHD_DEFAULT_ACCOUNT,
++	    name, sizeof(name));
++	return strcmp(pw->pw_name, name) == 0 &&
++	    strcmp(pw->pw_shell, ANDROID_SSHD_DEFAULT_SHELL) == 0;
++}
++
++static int
++android_sshd_hex_digest(const u_char *digest, size_t digest_len,
++    char *dst, size_t dstlen)
++{
++	static const char hex[] = "0123456789abcdef";
++	size_t i;
++
++	if (dstlen < digest_len * 2 + 1)
++		return 0;
++	for (i = 0; i < digest_len; i++) {
++		dst[i * 2] = hex[(digest[i] >> 4) & 0xf];
++		dst[i * 2 + 1] = hex[digest[i] & 0xf];
++	}
++	dst[digest_len * 2] = '\0';
++	return 1;
++}
++
++static int
++android_sshd_valid_hex_sha256(const char *value)
++{
++	size_t i;
++
++	if (strlen(value) != 64)
++		return 0;
++	for (i = 0; i < 64; i++) {
++		if (!((value[i] >= '0' && value[i] <= '9') ||
++		    (value[i] >= 'a' && value[i] <= 'f') ||
++		    (value[i] >= 'A' && value[i] <= 'F')))
++			return 0;
++	}
++	return 1;
++}
++
++static int
++android_sshd_read_password_hash(char *salt, size_t saltlen,
++    char *expected, size_t expectedlen)
++{
++	char line[2048], path[PATH_MAX], *p, *hash;
++	FILE *f;
++
++	android_sshd_setting("ANDROID_SSHD_PASSWORD_FILE",
++	    ANDROID_SSHD_DEFAULT_PASSWORD_FILE, path, sizeof(path));
++	if ((f = fopen(path, "r")) == NULL)
++		return 0;
++	if (fgets(line, sizeof(line), f) == NULL) {
++		fclose(f);
++		return 0;
++	}
++	fclose(f);
++	android_sshd_trim_line(line);
++
++	if (strncmp(line, "sha256:", 7) != 0)
++		return 0;
++	p = line + 7;
++	if ((hash = strchr(p, ':')) == NULL)
++		return 0;
++	*hash++ = '\0';
++	if (*p == '\0' || !android_sshd_valid_hex_sha256(hash))
++		return 0;
++	return android_sshd_copy_value(salt, saltlen, p) &&
++	    android_sshd_copy_value(expected, expectedlen, hash);
++}
++
++static int
++android_sshd_timing_safe_equal(const char *a, const char *b)
++{
++	unsigned int diff = 0;
++	size_t i;
++
++	if (strlen(a) != 64 || strlen(b) != 64)
++		return 0;
++	for (i = 0; i < 64; i++)
++		diff |= (unsigned char)a[i] ^ (unsigned char)b[i];
++	return diff == 0;
++}
++
++static int
++android_sshd_password_matches(const char *password)
++{
++	char salt[512], expected[65], actual[65];
++	u_char digest[SSH_DIGEST_MAX_LENGTH];
++	char *input;
++	size_t input_len, digest_len;
++	int r, ok = 0;
++
++	if (password == NULL || *password == '\0')
++		return 0;
++	if (!android_sshd_read_password_hash(salt, sizeof(salt),
++	    expected, sizeof(expected)))
++		return 0;
++
++	digest_len = ssh_digest_bytes(SSH_DIGEST_SHA256);
++	if (digest_len != 32)
++		return 0;
++	input_len = strlen(salt) + 1 + strlen(password);
++	if ((input = malloc(input_len + 1)) == NULL)
++		return 0;
++	(void)snprintf(input, input_len + 1, "%s:%s", salt, password);
++	r = ssh_digest_memory(SSH_DIGEST_SHA256, input, input_len,
++	    digest, digest_len);
++	explicit_bzero(input, input_len);
++	free(input);
++	if (r != 0)
++		return 0;
++	if (android_sshd_hex_digest(digest, digest_len, actual,
++	    sizeof(actual)))
++		ok = android_sshd_timing_safe_equal(actual, expected);
++	explicit_bzero(digest, sizeof(digest));
++	explicit_bzero(actual, sizeof(actual));
++	return ok;
++}
++
++int
++sys_auth_passwd(struct ssh *ssh, const char *password)
++{
++	Authctxt *authctxt = ssh == NULL ? NULL : ssh->authctxt;
++
++	if (authctxt == NULL || !android_sshd_is_virtual_pw(authctxt->pw))
++		return 0;
++	return android_sshd_password_matches(password);
++}
++
++#endif /* ANDROID_SSHD_KSU */
+diff --git a/android-sshd-auth.h b/android-sshd-auth.h
+new file mode 100644
+index 000000000..c10b66563
+--- /dev/null
++++ b/android-sshd-auth.h
+@@ -0,0 +1,14 @@
++/* Android KernelSU module account adapter. */
++#ifndef ANDROID_SSHD_AUTH_H
++#define ANDROID_SSHD_AUTH_H
++
++#ifdef ANDROID_SSHD_KSU
++struct passwd;
++struct ssh;
++
++struct passwd *android_sshd_getpwnam(const char *user);
++int android_sshd_is_virtual_pw(const struct passwd *pw);
++int sys_auth_passwd(struct ssh *ssh, const char *password);
++#endif
++
++#endif /* ANDROID_SSHD_AUTH_H */
+diff --git a/auth.c b/auth.c
+index a0217a811..97b77f2b7 100644
+--- a/auth.c
++++ b/auth.c
+@@ -62,6 +62,9 @@
+ #include "hostfile.h"
+ #include "auth.h"
+ #include "auth-options.h"
++#ifdef ANDROID_SSHD_KSU
++#include "android-sshd-auth.h"
++#endif
+ #include "canohost.h"
+ #include "uidswap.h"
+ #include "packet.h"
+@@ -468,13 +471,18 @@ getpwnamallow(struct ssh *ssh, const char *user)
+ 	auth_session_t *as;
+ #endif
+ #endif
+-	struct passwd *pw;
++	struct passwd *pw = NULL;
+ 	struct connection_info *ci;
+ 	u_int i;
+ 
+ 	ci = server_get_connection_info(ssh, 1, options.use_dns);
+ 	ci->user = user;
++#ifdef ANDROID_SSHD_KSU
++	pw = android_sshd_getpwnam(user);
++	ci->user_invalid = pw == NULL;
++#else
+ 	ci->user_invalid = getpwnam(user) == NULL;
++#endif
+ 	parse_server_match_config(&options, &includes, ci);
+ 	log_change_level(options.log_level);
+ 	log_verbose_reset();
+@@ -482,6 +490,7 @@ getpwnamallow(struct ssh *ssh, const char *user)
+ 		log_verbose_add(options.log_verbose[i]);
+ 	server_process_permitopen(ssh);
+ 
++#ifndef ANDROID_SSHD_KSU
+ #if defined(_AIX) && defined(HAVE_SETAUTHDB)
+ 	aix_setauthdb(user);
+ #endif
+@@ -490,6 +499,7 @@ getpwnamallow(struct ssh *ssh, const char *user)
+ 
+ #if defined(_AIX) && defined(HAVE_SETAUTHDB)
+ 	aix_restoreauthdb();
++#endif
+ #endif
+ 	if (pw == NULL) {
+ 		logit("Invalid user %.100s from %.100s port %d",
+diff --git a/configure.ac b/configure.ac
+index dcb4c327e..0137f1501 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -785,8 +785,14 @@ case "$host" in
+ 	AC_DEFINE([BROKEN_STRNLEN], 1, [strnlen broken, see APAR IY62551])
+ 	;;
+ *-*-android*)
++	AC_DEFINE([ANDROID_SSHD_KSU], [1], [Build Android KernelSU module account adapter])
++	AC_DEFINE([CUSTOM_SYS_AUTH_PASSWD], [1], [Use Android KernelSU module password authentication])
++	AC_DEFINE([DISABLE_SHADOW], [1], [Define if you want to disable shadow passwords])
++	AC_DEFINE([HAVE_BZERO], [1], [Android Bionic provides bzero as an inline macro])
++	AC_DEFINE([HAVE_ATTRIBUTE__SENTINEL__], [1], [Android Bionic headers use clang sentinel attributes])
+ 	AC_DEFINE([DISABLE_UTMP], [1], [Define if you don't want to use utmp])
+ 	AC_DEFINE([DISABLE_WTMP], [1], [Define if you don't want to use wtmp])
++	AC_DEFINE([DISABLE_LASTLOG], [1], [Define if you don't want to use lastlog])
+ 	;;
+ *-*-cygwin*)
+ 	LIBS="$LIBS /usr/lib/textreadmode.o"
+diff --git a/includes.h b/includes.h
+index 96cddbc26..6d5ff8180 100644
+--- a/includes.h
++++ b/includes.h
+@@ -85,6 +85,9 @@
+ #ifdef HAVE_STDINT_H
+ # include <stdint.h>
+ #endif
++#ifdef HAVE_STDLIB_H
++# include <stdlib.h>
++#endif
+ #include <termios.h>
+ #ifdef HAVE_SYS_BITYPES_H
+ # include <sys/bitypes.h> /* For u_intXX_t */
+diff --git a/openbsd-compat/explicit_bzero.c b/openbsd-compat/explicit_bzero.c
+index 68cd2c10b..d3bf563f4 100644
+--- a/openbsd-compat/explicit_bzero.c
++++ b/openbsd-compat/explicit_bzero.c
+@@ -35,6 +35,17 @@ explicit_bzero(void *p, size_t n)
+ 
+ #else /* HAVE_MEMSET_S */
+ 
++#ifdef ANDROID_SSHD_KSU
++static void *(* volatile ssh_memset)(void *, int, size_t) = memset;
++
++void
++explicit_bzero(void *p, size_t n)
++{
++	if (n == 0)
++		return;
++	ssh_memset(p, 0, n);
++}
++#else
+ /*
+  * Indirect bzero through a volatile pointer to hopefully avoid
+  * dead-store optimisation eliminating the call.
+@@ -59,6 +70,7 @@ explicit_bzero(void *p, size_t n)
+ 
+ 	ssh_bzero(p, n);
+ }
++#endif
+ 
+ #endif /* HAVE_MEMSET_S */
+ 
+diff --git a/openbsd-compat/getrrsetbyname.c b/openbsd-compat/getrrsetbyname.c
+index 36e558c2c..0a3e80d29 100644
+--- a/openbsd-compat/getrrsetbyname.c
++++ b/openbsd-compat/getrrsetbyname.c
+@@ -47,7 +47,31 @@
+ 
+ #include "includes.h"
+ 
+-#if !defined (HAVE_GETRRSETBYNAME) && !defined (HAVE_LDNS)
++#if defined(ANDROID_SSHD_KSU) && !defined(HAVE_GETRRSETBYNAME) && \
++    !defined(HAVE_LDNS)
++
++#include "getrrsetbyname.h"
++
++int
++getrrsetbyname(const char *hostname, unsigned int rdclass,
++    unsigned int rdtype, unsigned int flags, struct rrsetinfo **res)
++{
++	(void)hostname;
++	(void)rdclass;
++	(void)rdtype;
++	(void)flags;
++	if (res != NULL)
++		*res = NULL;
++	return ERRSET_FAIL;
++}
++
++void
++freerrset(struct rrsetinfo *rrset)
++{
++	(void)rrset;
++}
++
++#elif !defined (HAVE_GETRRSETBYNAME) && !defined (HAVE_LDNS)
+ 
+ #include <stdlib.h>
+ #include <string.h>
+@@ -646,4 +670,4 @@ count_dns_rr(struct dns_rr *p, u_int16_t class, u_int16_t type)
+ 	return (n);
+ }
+ 
+-#endif /*  !defined (HAVE_GETRRSETBYNAME) && !defined (HAVE_LDNS) */
++#endif /* ANDROID_SSHD_KSU || !defined(HAVE_GETRRSETBYNAME) */
+diff --git a/openbsd-compat/xcrypt.c b/openbsd-compat/xcrypt.c
+index 9cded6684..4aa825bb9 100644
+--- a/openbsd-compat/xcrypt.c
++++ b/openbsd-compat/xcrypt.c
+@@ -29,6 +29,24 @@
+ #include <unistd.h>
+ #include <pwd.h>
+ 
++#ifdef ANDROID_SSHD_KSU
++
++char *
++xcrypt(const char *password, const char *salt)
++{
++	(void)password;
++	(void)salt;
++	return NULL;
++}
++
++char *
++shadow_pw(struct passwd *pw)
++{
++	return pw == NULL ? NULL : pw->pw_passwd;
++}
++
++#else
++
+ # if defined(HAVE_CRYPT_H) && !defined(HAVE_SECUREWARE)
+ #  include <crypt.h>
+ # endif
+@@ -154,3 +172,5 @@ shadow_pw(struct passwd *pw)
+ 
+ 	return pw_password;
+ }
++
++#endif /* ANDROID_SSHD_KSU */
+diff --git a/readconf.c b/readconf.c
+index 10cbd04ba..8d92a0282 100644
+--- a/readconf.c
++++ b/readconf.c
+@@ -582,7 +582,7 @@ execute_in_shell(const char *cmd)
+ static int
+ check_match_ifaddrs(const char *addrlist)
+ {
+-#ifdef HAVE_IFADDRS_H
++#if defined(HAVE_IFADDRS_H) && !defined(ANDROID_SSHD_KSU)
+ 	struct ifaddrs *ifa, *ifaddrs = NULL;
+ 	int r, found = 0;
+ 	char addr[NI_MAXHOST];
+diff --git a/session.c b/session.c
+index 93de35d7c..14709fc9a 100644
+--- a/session.c
++++ b/session.c
+@@ -88,6 +88,9 @@
+ #include "ssh-gss.h"
+ #endif
+ #include "monitor_wrap.h"
++#ifdef ANDROID_SSHD_KSU
++#include "android-sshd-auth.h"
++#endif
+ #include "sftp.h"
+ #include "atomicio.h"
+ 
+@@ -1002,11 +1005,13 @@ do_setup_env(struct ssh *ssh, Session *s, const char *shell)
+ # endif /* HAVE_CYGWIN */
+ #endif /* HAVE_LOGIN_CAP */
+ 
++#ifndef ANDROID_SSHD_KSU
+ 	if (!options.use_pam) {
+ 		snprintf(buf, sizeof buf, "%.200s/%.50s",
+ 		    _PATH_MAILDIR, pw->pw_name);
+ 		child_set_env(&env, &envsize, "MAIL", buf);
+ 	}
++#endif
+ 
+ 	/* Normal systems set SHELL by default. */
+ 	child_set_env(&env, &envsize, "SHELL", shell);
+@@ -1319,6 +1324,11 @@ do_setusercontext(struct passwd *pw)
+ 
+ 	platform_setusercontext(pw);
+ 
++#ifdef ANDROID_SSHD_KSU
++	if (android_sshd_is_virtual_pw(pw))
++		goto uid_check;
++#endif
++
+ 	if (platform_privileged_uidswap()) {
+ #ifdef HAVE_LOGIN_CAP
+ 		if (setusercontext(lc, pw, pw->pw_uid,
+@@ -1391,6 +1401,9 @@ do_setusercontext(struct passwd *pw)
+ 		fatal("server lacks privileges to chroot to ChrootDirectory");
+ 	}
+ 
++#ifdef ANDROID_SSHD_KSU
++uid_check:
++#endif
+ 	if (getuid() != pw->pw_uid || geteuid() != pw->pw_uid)
+ 		fatal("Failed to set uids to %u.", (u_int) pw->pw_uid);
+ }
+@@ -1448,7 +1461,9 @@ child_close_fds(struct ssh *ssh)
+ 	 * Close any extra file descriptors.  Note that there may still be
+ 	 * descriptors left by system functions.  They will be closed later.
+ 	 */
++#ifndef ANDROID_SSHD_KSU
+ 	endpwent();
++#endif
+ 
+ 	/* Stop directing logs to a high-numbered fd before we close it */
+ 	log_redirect_stderr_to(NULL);
+diff --git a/sshconnect.c b/sshconnect.c
+index 4384277a6..5a22d29c6 100644
+--- a/sshconnect.c
++++ b/sshconnect.c
+@@ -269,7 +269,7 @@ ssh_kill_proxy_command(void)
+ 		kill(proxy_command_pid, SIGHUP);
+ }
+ 
+-#ifdef HAVE_IFADDRS_H
++#if defined(HAVE_IFADDRS_H) && !defined(ANDROID_SSHD_KSU)
+ /*
+  * Search a interface address list (returned from getifaddrs(3)) for an
+  * address that matches the desired address family on the specified interface.
+@@ -340,7 +340,7 @@ ssh_create_socket(struct addrinfo *ai)
+ 	struct sockaddr_storage bindaddr;
+ 	socklen_t bindaddrlen = 0;
+ 	struct addrinfo hints, *res = NULL;
+-#ifdef HAVE_IFADDRS_H
++#if defined(HAVE_IFADDRS_H) && !defined(ANDROID_SSHD_KSU)
+ 	struct ifaddrs *ifaddrs = NULL;
+ #endif
+ 	char ntop[NI_MAXHOST];
+@@ -379,7 +379,7 @@ ssh_create_socket(struct addrinfo *ai)
+ 		memcpy(&bindaddr, res->ai_addr, res->ai_addrlen);
+ 		bindaddrlen = res->ai_addrlen;
+ 	} else if (options.bind_interface != NULL) {
+-#ifdef HAVE_IFADDRS_H
++#if defined(HAVE_IFADDRS_H) && !defined(ANDROID_SSHD_KSU)
+ 		if ((r = getifaddrs(&ifaddrs)) != 0) {
+ 			error("getifaddrs: %s: %s", options.bind_interface,
+ 			    strerror(errno));
+@@ -414,7 +414,7 @@ fail:
+  out:
+ 	if (res != NULL)
+ 		freeaddrinfo(res);
+-#ifdef HAVE_IFADDRS_H
++#if defined(HAVE_IFADDRS_H) && !defined(ANDROID_SSHD_KSU)
+ 	if (ifaddrs != NULL)
+ 		freeifaddrs(ifaddrs);
+ #endif
+diff --git a/sshd-auth.c b/sshd-auth.c
+index 76350a2a3..1f4ad5227 100644
+--- a/sshd-auth.c
++++ b/sshd-auth.c
+@@ -662,7 +662,9 @@ main(int ac, char **av)
+ 		freezero(privsep_pw->pw_passwd, strlen(privsep_pw->pw_passwd));
+ 		privsep_pw->pw_passwd = xstrdup("*");
+ 	}
++#ifndef ANDROID_SSHD_KSU
+ 	endpwent();
++#endif
+ 
+ #ifdef WITH_OPENSSL
+ 	if (options.moduli_file != NULL)
+diff --git a/sshd-session.c b/sshd-session.c
+index e9a488d08..382d214dd 100644
+--- a/sshd-session.c
++++ b/sshd-session.c
+@@ -1010,7 +1010,9 @@ main(int ac, char **av)
+ 		freezero(privsep_pw->pw_passwd, strlen(privsep_pw->pw_passwd));
+ 		privsep_pw->pw_passwd = xstrdup("*");
+ 	}
++#ifndef ANDROID_SSHD_KSU
+ 	endpwent();
++#endif
+ 
+ 	if (!debug_flag && !inetd_flag) {
+ 		if ((startup_pipe = dup(REEXEC_CONFIG_PASS_FD)) == -1)
+diff --git a/sshd.c b/sshd.c
+index 74d25fc73..168dd5f88 100644
+--- a/sshd.c
++++ b/sshd.c
+@@ -1722,7 +1722,9 @@ main(int ac, char **av)
+ 		fatal("Privilege separation user %s does not exist",
+ 		    SSH_PRIVSEP_USER);
+ 	}
++#ifndef ANDROID_SSHD_KSU
+ 	endpwent();
++#endif
+ 
+ 	if (need_chroot) {
+ 		if ((stat(_PATH_PRIVSEP_CHROOT_DIR, &sb) == -1) ||
+diff --git a/uidswap.c b/uidswap.c
+index 413b2c63a..d61c7686a 100644
+--- a/uidswap.c
++++ b/uidswap.c
+@@ -26,6 +26,9 @@
+ #include "log.h"
+ #include "uidswap.h"
+ #include "xmalloc.h"
++#ifdef ANDROID_SSHD_KSU
++#include "android-sshd-auth.h"
++#endif
+ 
+ /*
+  * Note: all these functions must work in all of the following cases:
+@@ -59,6 +62,13 @@ static int	saved_egroupslen = -1, user_groupslen = -1;
+ void
+ temporarily_use_uid(struct passwd *pw)
+ {
++#ifdef ANDROID_SSHD_KSU
++	if (android_sshd_is_virtual_pw(pw)) {
++		privileged = 0;
++		temporarily_use_uid_effective = 0;
++		return;
++	}
++#endif
+ 	/* Save the current euid, and egroups. */
+ #ifdef SAVED_IDS_WORK_WITH_SETEUID
+ 	saved_euid = geteuid();
+@@ -186,6 +196,14 @@ permanently_set_uid(struct passwd *pw)
+ 
+ 	if (pw == NULL)
+ 		fatal("permanently_set_uid: no user given");
++#ifdef ANDROID_SSHD_KSU
++	if (android_sshd_is_virtual_pw(pw)) {
++		if (getuid() != pw->pw_uid || geteuid() != pw->pw_uid ||
++		    getgid() != pw->pw_gid || getegid() != pw->pw_gid)
++			fatal("android virtual user uid/gid mismatch");
++		return;
++	}
++#endif
+ 	if (temporarily_use_uid_effective)
+ 		fatal("permanently_set_uid: temporarily_use_uid effective");
+ 	debug("permanently_set_uid: %u/%u", (u_int)pw->pw_uid,

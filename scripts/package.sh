@@ -17,10 +17,35 @@ fi
 rm -rf "$MODULE_OUT" "$ZIP_OUT"
 mkdir -p "$OUT_DIR"
 cp -a "$ROOT/module" "$MODULE_OUT"
+python3 - "$MODULE_OUT" <<'PY'
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+for path in root.rglob('*'):
+    if not path.is_file():
+        continue
+    try:
+        data = path.read_bytes()
+    except OSError:
+        continue
+    if data.startswith(b'#!/') or path.suffix == '.sh':
+        new = data.replace(b'\r\n', b'\n').replace(b'\r', b'\n')
+        if new != data:
+            path.write_bytes(new)
+PY
 mkdir -p "$MODULE_OUT/android-sshd/bin" "$MODULE_OUT/android-sshd/lib"
 cp -a "$ASSET_DIR/bin/." "$MODULE_OUT/android-sshd/bin/"
 if [[ -d "$ASSET_DIR/lib" ]]; then
   cp -a "$ASSET_DIR/lib/." "$MODULE_OUT/android-sshd/lib/"
+  if command -v file >/dev/null 2>&1; then
+    while IFS= read -r -d '' lib; do
+      info="$(file "$lib")"
+      case "$info" in
+        *"ARM aarch64"*|*"ARM64"*|*"aarch64"*) ;;
+        *) printf 'package: WARNING: non-arm64 library: %s (%s)\n' "$lib" "$info" >&2 ;;
+      esac
+    done < <(find "$MODULE_OUT/android-sshd/lib" -type f -name '*.so' -print0)
+  fi
 fi
 chmod 0755 "$MODULE_OUT/customize.sh" "$MODULE_OUT/service.sh" "$MODULE_OUT/uninstall.sh"
 chmod 0755 "$MODULE_OUT/android-sshd/bin"/* 2>/dev/null || true

@@ -2,7 +2,15 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ADB="${ADB:-adb.exe}"
+if [[ -z "${ADB:-}" ]]; then
+  if command -v adb >/dev/null 2>&1; then
+    ADB=adb
+  elif command -v adb.exe >/dev/null 2>&1; then
+    ADB=adb.exe
+  else
+    ADB=adb
+  fi
+fi
 ZIP_PATH="${1:-$ROOT/out/android-sshd.zip}"
 REMOTE_ZIP="/data/local/tmp/android-sshd.zip"
 REMOTE_SCRIPT="/data/local/tmp/android-sshd-device-smoke.sh"
@@ -55,6 +63,21 @@ ANDROID_SSHD_PASSWORD="$TEST_PASSWORD" /data/adb/ksu/bin/android-sshd set-passwo
 /data/adb/ksu/bin/sshd start || fail 'start sshd'
 /data/adb/ksu/bin/sshd status || true
 (ss -ltnp 2>/dev/null || netstat -ltnp 2>/dev/null || true) | grep 8022 || true
+sshd_pid="$(cat /data/adb/android-sshd/run/sshd.pid 2>/dev/null | tr -d ' \r\n')"
+if [ -n "$sshd_pid" ] && [ -r "/proc/$sshd_pid/stat" ]; then
+  stat_line="$(cat "/proc/$sshd_pid/stat" 2>/dev/null || true)"
+  stat_tail="${stat_line#*) }"
+  set -- $stat_tail
+  daemon_session="${4:-}"
+  printf 'daemon pid=%s session=%s\n' "$sshd_pid" "${daemon_session:-unknown}"
+  printf 'daemon cgroup:\n'
+  cat "/proc/$sshd_pid/cgroup" 2>/dev/null || true
+  if cat "/proc/$sshd_pid/cgroup" 2>/dev/null | grep -E 'uid_[0-9]+|pid_[0-9]+|frozen|freeze|/apps' >/dev/null; then
+    printf 'WARNING: daemon may still be in an app/freezer cgroup; verify WebUI background behavior manually.\n' >&2
+  fi
+else
+  printf 'daemon cgroup check: skipped; pid file unreadable.\n' >&2
+fi
 SH
 python3 - "$LOCAL_SCRIPT" "$TEST_PASSWORD" <<'PY'
 from pathlib import Path

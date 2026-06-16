@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ADB="${ADB:-adb.exe}"
+if [[ -z "${ADB:-}" ]]; then
+  if command -v adb >/dev/null 2>&1; then
+    ADB=adb
+  elif command -v adb.exe >/dev/null 2>&1; then
+    ADB=adb.exe
+  else
+    ADB=adb
+  fi
+fi
 REMOTE_SCRIPT="/data/local/tmp/android-sshd-cleanup.sh"
 LOCAL_SCRIPT="$(mktemp)"
 

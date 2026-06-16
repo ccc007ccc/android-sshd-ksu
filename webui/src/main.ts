@@ -16,6 +16,11 @@ type StatusData = {
   autostart?: boolean;
   provider?: string;
   client?: string;
+  localIp?: string;
+  cgroup?: string;
+  session?: string;
+  supervisorRunning?: boolean;
+  supervisorPid?: string;
   passwordConfigured?: boolean;
   authorizedKeysConfigured?: boolean;
   dataRoot?: string;
@@ -53,6 +58,7 @@ type WebuiConfig = {
 type SheetState =
   | { kind: 'none' }
   | { kind: 'port' }
+  | { kind: 'listen' }
   | { kind: 'password' }
   | { kind: 'output'; title: string };
 
@@ -75,6 +81,7 @@ const state = {
   sheet: { kind: 'none' } as SheetState,
   forms: {
     port: '8022',
+    listen: '0.0.0.0',
     password: '',
     passwordConfirm: '',
   },
@@ -191,6 +198,7 @@ function normalizeStatus(response: ApiResponse): StatusData {
     running: Boolean(status.running),
     port: typeof status.port === 'number' ? status.port : Number(status.port || 0),
     autostart: Boolean(status.autostart),
+    supervisorRunning: Boolean(status.supervisorRunning),
     passwordConfigured: Boolean(status.passwordConfigured),
     authorizedKeysConfigured: Boolean(status.authorizedKeysConfigured),
   };
@@ -203,6 +211,7 @@ async function refresh(): Promise<void> {
     const status = await callApi('status');
     state.status = normalizeStatus(status);
     if (state.status.port) state.forms.port = String(state.status.port);
+    if (state.status.listen) state.forms.listen = state.status.listen;
     if (status.ok === false) state.output = responseText(status);
   } catch (error) {
     state.status = { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -239,12 +248,18 @@ async function loadStatusAfterAction(): Promise<void> {
   const status = await callApi('status');
   state.status = normalizeStatus(status);
   if (state.status.port) state.forms.port = String(state.status.port);
+  if (state.status.listen) state.forms.listen = state.status.listen;
 }
 
 function validPort(value: string): boolean {
   if (!/^\d+$/.test(value)) return false;
   const port = Number(value);
   return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+function validListen(value: string): boolean {
+  const parts = value.trim().split('.');
+  return parts.length === 4 && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) >= 0 && Number(part) <= 255);
 }
 
 function validPassword(value: string): boolean {
@@ -254,7 +269,8 @@ function validPassword(value: string): boolean {
 function connectCommand(): string {
   const account = state.status?.account || 'root';
   const port = state.status?.port || 8022;
-  return `ssh ${account}@<device-ip> -p ${port}`;
+  const host = state.status?.localIp || '<device-ip>';
+  return `ssh ${account}@${host} -p ${port}`;
 }
 
 function forwardCommand(): string {
@@ -296,7 +312,8 @@ function renderDashboard(): string {
   const status = state.status;
   const provider = status?.provider || 'none';
   const providerTone = provider === 'none' ? 'warning' : 'green';
-  const passwordTone = status?.passwordConfigured || status?.authorizedKeysConfigured ? 'green' : 'warning';
+  const passwordTone = status?.passwordConfigured ? 'green' : 'warning';
+  const keysTone = status?.authorizedKeysConfigured ? 'green' : 'warning';
   return `
     <section class="metric-strip">
       ${metric('服务状态', statusLabel(), statusClass() === 'ok' ? 'success' : statusClass() === 'bad' ? 'danger' : 'warning')}
@@ -323,12 +340,14 @@ function renderDashboard(): string {
       <div class="health-list">
         <div>${badge(provider === 'none' ? 'provider 缺失' : `provider ${provider}`, providerTone)}<small>打包时需要 Android arm64 SSH provider 资产。</small></div>
         <div>${badge(status?.client && status.client !== 'missing' ? 'ssh client 可用' : 'ssh client 缺失', status?.client && status.client !== 'missing' ? 'green' : 'warning')}<small>用于设备 shell 中的 ssh 命令。</small></div>
-        <div>${badge(status?.passwordConfigured || status?.authorizedKeysConfigured ? '认证已配置' : '认证未配置', passwordTone)}<small>开启自启前必须先配置密码或 authorized_keys。</small></div>
+        <div>${badge(status?.passwordConfigured ? '密码已配置' : '密码未配置', passwordTone)}<small>SSH 密码认证状态。</small></div>
+        <div>${badge(status?.authorizedKeysConfigured ? 'authorized_keys 已配置' : 'authorized_keys 未配置', keysTone)}<small>公钥文件独立检测，不会因密码已设置而显示已配置。</small></div>
       </div>
     </section>
     <section class="panel connect-panel">
       <div><p class="eyebrow">Connection</p><h2>连接提示</h2></div>
       <pre class="command-line">${escapeHtml(forwardCommand())}\nssh -p 2222 ${escapeHtml(status?.account || 'root')}@127.0.0.1\n${escapeHtml(connectCommand())}</pre>
+      <p class="form-note">局域网 IP 由设备本地接口检测；真实公网 IP 受 NAT/运营商网络影响，请通过路由器或外部查询手动确认。</p>
       <div class="button-row compact">${button('复制 adb forward', 'copy-forward', 'ghost', false)}${button('复制 SSH 命令', 'copy-connect', 'ghost', false)}</div>
     </section>
   `;
@@ -376,6 +395,9 @@ function renderDiagnostics(): string {
         ['Provider', status?.provider || 'none'],
         ['Client', status?.client || 'missing'],
         ['PID', status?.pid || '—'],
+        ['Supervisor', status?.supervisorRunning ? `运行中 ${status.supervisorPid || ''}` : '未运行'],
+        ['Session', status?.session || '—'],
+        ['Cgroup', status?.cgroup || '—'],
         ['Home', status?.home || '—'],
         ['Workdir', status?.workdir || '—'],
         ['Shell', status?.shell || '—'],
@@ -404,8 +426,8 @@ function renderSettings(): string {
         <button class="switch ${autostart ? 'on' : ''}" data-action="toggle-autostart" ${state.busy ? 'disabled' : ''}><span></span>${autostart ? '已开启' : '已关闭'}</button>
       </div>
       <div class="setting-row">
-        <div><strong>监听地址</strong><small>首版使用模块配置文件管理。</small></div>
-        <span class="mono">${escapeHtml(status?.listen || '0.0.0.0')}</span>
+        <div><strong>监听地址</strong><small>0.0.0.0 表示所有接口；127.0.0.1 仅适合 adb forward。</small></div>
+        <button data-sheet="listen" ${state.busy ? 'disabled' : ''}>${escapeHtml(status?.listen || '0.0.0.0')}</button>
       </div>
     </section>
   `;
@@ -457,6 +479,10 @@ function renderSheet(): string {
     const warning = validPort(state.forms.port) && Number(state.forms.port) < 1024 ? '<p class="form-note warning-note">特权端口会对网络暴露更敏感，只建议在可信网络或 adb forward 场景使用。</p>' : '';
     return `<div class="sheet-backdrop" data-backdrop="sheet"><section class="sheet" role="dialog" aria-modal="true" aria-labelledby="port-title" data-stop-close><header><div><p class="eyebrow">Port</p><h2 id="port-title">修改监听端口</h2></div>${close}</header><label>端口<input id="port-input" inputmode="numeric" value="${escapeHtml(state.forms.port)}" /></label>${warning}<footer class="sheet-footer"><button class="ghost" data-action="close-sheet">取消</button>${button('保存端口', 'submit-port', '', Boolean(state.busy))}</footer></section></div>`;
   }
+  if (state.sheet.kind === 'listen') {
+    const warning = state.forms.listen === '0.0.0.0' ? '<p class="form-note warning-note">0.0.0.0 会监听所有网络接口，请只在可信网络或已配置强认证时使用。</p>' : '<p class="form-note">示例：127.0.0.1 仅本机/adb forward，0.0.0.0 所有接口。</p>';
+    return `<div class="sheet-backdrop" data-backdrop="sheet"><section class="sheet" role="dialog" aria-modal="true" aria-labelledby="listen-title" data-stop-close><header><div><p class="eyebrow">Listen</p><h2 id="listen-title">修改监听地址</h2></div>${close}</header><label>监听地址<input id="listen-input" inputmode="decimal" value="${escapeHtml(state.forms.listen)}" /></label>${warning}<footer class="sheet-footer"><button class="ghost" data-action="close-sheet">取消</button>${button('保存监听地址', 'submit-listen', '', Boolean(state.busy))}</footer></section></div>`;
+  }
   if (state.sheet.kind === 'password') {
     return `<div class="sheet-backdrop" data-backdrop="sheet"><section class="sheet" role="dialog" aria-modal="true" aria-labelledby="password-title" data-stop-close><header><div><p class="eyebrow">Password</p><h2 id="password-title">修改 SSH 密码</h2></div>${close}</header><label>新密码<input id="password-input" type="password" autocomplete="new-password" value="${escapeHtml(state.forms.password)}" /></label><label>确认密码<input id="password-confirm-input" type="password" autocomplete="new-password" value="${escapeHtml(state.forms.passwordConfirm)}" /></label><p class="form-note">密码只通过 KernelSU env 传给后端，执行后会清空表单。</p><footer class="sheet-footer"><button class="ghost" data-action="close-sheet">取消</button>${button('保存密码', 'submit-password', '', Boolean(state.busy))}</footer></section></div>`;
   }
@@ -480,6 +506,7 @@ function render(): void {
 
 function syncInput(target: HTMLInputElement): void {
   if (target.id === 'port-input') state.forms.port = target.value.trim();
+  if (target.id === 'listen-input') state.forms.listen = target.value.trim();
   if (target.id === 'password-input') state.forms.password = target.value;
   if (target.id === 'password-confirm-input') state.forms.passwordConfirm = target.value;
 }
@@ -501,6 +528,14 @@ async function submitPort(): Promise<void> {
     return;
   }
   await runAction('修改端口', 'set-port', [state.forms.port]);
+}
+
+async function submitListen(): Promise<void> {
+  if (!validListen(state.forms.listen)) {
+    notify('监听地址必须是有效 IPv4，例如 0.0.0.0');
+    return;
+  }
+  await runAction('修改监听地址', 'set-listen', [state.forms.listen]);
 }
 
 async function submitPassword(): Promise<void> {
@@ -562,6 +597,12 @@ app.addEventListener('click', async (event) => {
     render();
     return;
   }
+  if (sheet?.dataset.sheet === 'listen') {
+    state.forms.listen = state.status?.listen || '0.0.0.0';
+    state.sheet = { kind: 'listen' };
+    render();
+    return;
+  }
   if (sheet?.dataset.sheet === 'password') {
     state.forms.password = '';
     state.forms.passwordConfirm = '';
@@ -590,6 +631,7 @@ app.addEventListener('click', async (event) => {
     state.sheet = { kind: 'output', title: '最近输出' };
     render();
   } else if (action === 'submit-port') await submitPort();
+  else if (action === 'submit-listen') await submitListen();
   else if (action === 'submit-password') await submitPassword();
   else if (action === 'toggle-autostart') await runAction('切换自启', 'set-autostart', [state.status?.autostart ? '0' : '1']);
   else if (action === 'copy-connect') await copyText(connectCommand(), 'SSH 命令');

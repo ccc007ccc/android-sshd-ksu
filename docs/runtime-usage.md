@@ -29,6 +29,7 @@ android-sshd start
 android-sshd stop
 android-sshd restart
 android-sshd set-port 8022
+android-sshd set-listen 0.0.0.0
 ANDROID_SSHD_PASSWORD='new-password' android-sshd set-password
 android-sshd set-autostart 1
 android-sshd set-autostart 0
@@ -37,6 +38,10 @@ android-sshd logs
 ```
 
 `set-password` 只从 `ANDROID_SSHD_PASSWORD` 读取密码，避免密码出现在命令行参数中。
+
+`set-listen` 接受 IPv4 地址。`0.0.0.0` 监听所有接口，`127.0.0.1` 仅本机/adb forward 可用。
+
+`set-autostart 1` 要求密码或 authorized_keys 已配置；开启成功后会立即尝试启动 sshd，后续重启由 KernelSU `service.sh` 自动启动。
 
 ### sshd
 
@@ -77,6 +82,10 @@ ANDROID_SSHD_PROVIDER=auto
 ```text
 /data/adb/android-sshd/config/config.env
 ```
+
+WebUI 的连接提示会优先使用设备本地检测到的非 loopback IPv4。这个地址通常是局域网 IP，不等同于公网 IP；真实公网可达性取决于 NAT、运营商网络、防火墙和端口转发。模块不会自动请求外部服务查询公网 IP。
+
+从 WebUI 启动 sshd 时，WebUI 不再直接派生长驻 daemon；模块会先确保 `service.sh`/root 上下文中的 supervisor 运行，然后把 start/stop/restart 写入请求队列，由 supervisor 执行实际启停。这样 daemon 不继承 KernelSU Manager/WebUI 的 App 生命周期，避免退出或后台 WebUI 后 SSH 被 App freezer 冻结。可用 `android-sshd status` 查看 `cgroup=` 和 `session=`，WebUI doctor/诊断页还会显示 supervisor 状态。
 
 ## Android shell 环境
 
